@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Juntar arquivos em um PDF</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f4f5f7;color:#1c2230}
+main{max-width:560px;margin:0 auto;padding:24px 16px}
+h1{font-size:1.5rem}
+label{display:block;font-weight:600;margin:16px 0 6px}
+input[type=text]{width:100%;padding:12px;font-size:1rem;border:1px solid #c5cad3;border-radius:8px}
+#drop{display:block;text-align:center;padding:28px 12px;border:2px dashed #8b93a3;border-radius:12px;background:#fff;cursor:pointer}
+#drop.over,#drop:focus-within{border-color:#2457d6;background:#eaf0ff}
+#files{position:absolute;opacity:0;width:1px;height:1px}
+ol{padding:0;list-style:none}
+li{display:flex;gap:6px;align-items:center;background:#fff;border-radius:8px;padding:8px;margin-bottom:6px}
+li span{flex:1;overflow-wrap:anywhere}
+li button{width:36px;height:36px;border:1px solid #c5cad3;background:#fff;border-radius:6px;cursor:pointer}
+#go{width:100%;padding:14px;font-size:1.05rem;border:0;border-radius:8px;background:#2457d6;color:#fff;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#status{min-height:1.4em}
+small{color:#5b6475}
+/* celular: letras e botões grandes */
+body{font-size:1.125rem}
+input[type=text]{min-height:56px;font-size:1.125rem}
+#drop{padding:40px 16px;font-size:1.25rem;font-weight:700;border-width:3px}
+#drop small{font-weight:400;font-size:1rem}
+li{flex-wrap:wrap;padding:12px}
+li span{flex:1 0 100%}
+li button{flex:1;width:auto;height:56px;font-size:1.4rem}
+#go{min-height:64px;font-size:1.3rem;font-weight:700}
+small{font-size:.95rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Juntar arquivos em um PDF</h1>
+<p>Fotos, documentos e registros em um único arquivo.</p>
+
+<label for="name">Nome do arquivo</label>
+<input type="text" id="name" placeholder="Ex.: Documentos Maria">
+
+<label for="files">Arquivos</label>
+<label id="drop">Toque para escolher ou arraste aqui<br><small>PDF e fotos (JPG, PNG, WEBP, HEIC)</small>
+<input type="file" id="files" multiple accept="application/pdf,image/*,.heic,.heif"></label>
+
+<ol id="list"></ol>
+<button id="go" disabled>Gerar PDF</button>
+<p id="status" role="status"></p>
+<small>Os arquivos são processados no seu aparelho e não são enviados para nenhum servidor.</small>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let items = [], busy = false;
+
+function add(list) {
+  if (busy) return;
+  const bad = [];
+  for (const f of list) {
+    if (/\.(pdf|jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name) || f.type === 'application/pdf' || f.type.startsWith('image/')) items.push(f);
+    else bad.push(f.name);
+  }
+  $('status').textContent = bad.length ? 'Não aceitos (salve como PDF antes): ' + bad.join(', ') : '';
+  render();
+}
+
+function render() {
+  $('list').replaceChildren(...items.map((f, i) => {
+    const li = document.createElement('li'), s = document.createElement('span');
+    s.textContent = (i + 1) + '. ' + f.name;
+    li.append(s);
+    const btn = (text, label, off, fn) => {
+      const b = document.createElement('button');
+      b.textContent = text; b.setAttribute('aria-label', label + ' ' + f.name);
+      b.disabled = off || busy; b.onclick = () => { fn(); render(); };
+      li.append(b);
+    };
+    btn('↑', 'Subir', i === 0, () => [items[i - 1], items[i]] = [items[i], items[i - 1]]);
+    btn('↓', 'Descer', i === items.length - 1, () => [items[i + 1], items[i]] = [items[i], items[i + 1]]);
+    btn('✕', 'Remover', false, () => items.splice(i, 1));
+    return li;
+  }));
+  $('go').disabled = busy || !items.length;
+}
+
+async function addImage(pdf, file) {
+  let blob = file;
+  if (/\.(heic|heif)$/i.test(file.name) || /hei[cf]/.test(file.type)) {
+    blob = [await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.9 })].flat()[0];
+  }
+  const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  const k = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const jpg = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  const img = await pdf.embedJpg(await jpg.arrayBuffer());
+  // página A4, em pé ou deitada conforme a foto
+  const size = img.width > img.height ? [841.89, 595.28] : [595.28, 841.89];
+  const page = pdf.addPage(size);
+  const s = Math.min((size[0] - 40) / img.width, (size[1] - 40) / img.height);
+  const w = img.width * s, h = img.height * s;
+  page.drawImage(img, { x: (size[0] - w) / 2, y: (size[1] - h) / 2, width: w, height: h });
+}
+
+$('go').onclick = async () => {
+  busy = true; render();
+  let current = '';
+  try {
+    const pdf = await PDFLib.PDFDocument.create();
+    for (const [i, f] of items.entries()) {
+      current = f.name;
+      $('status').textContent = `Processando ${i + 1} de ${items.length}...`;
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+        const src = await PDFLib.PDFDocument.load(await f.arrayBuffer());
+        (await pdf.copyPages(src, src.getPageIndices())).forEach(p => pdf.addPage(p));
+      } else await addImage(pdf, f);
+    }
+    current = '';
+    const name = $('name').value.trim().replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '-') || 'documentos';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([await pdf.save()], { type: 'application/pdf' }));
+    a.download = name + '.pdf';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    $('status').textContent = `Pronto! ${a.download} foi gerado.`;
+  } catch (e) {
+    console.error(e);
+    $('status').textContent = current
+      ? `Não consegui abrir "${current}". Veja se o arquivo tem senha ou está corrompido.`
+      : 'Não foi possível gerar o PDF.';
+  }
+  busy = false; render();
+};
+
+$('files').onchange = e => { add(e.target.files); e.target.value = ''; };
+const drop = $('drop');
+for (const ev of ['dragover', 'drop']) window.addEventListener(ev, e => e.preventDefault());
+drop.ondragover = () => drop.classList.add('over');
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { drop.classList.remove('over'); add(e.dataTransfer.files); };
+</script>
+</body>
+</html>
