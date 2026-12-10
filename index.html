@@ -32,6 +32,8 @@ li span{flex:1 0 100%}
 li button{flex:1;width:auto;height:56px;font-size:1.4rem}
 #go{min-height:64px;font-size:1.3rem;font-weight:700}
 small{font-size:.95rem}
+#save{width:100%;min-height:64px;font-size:1.3rem;font-weight:700;border:0;border-radius:8px;background:#137a3a;color:#fff;margin-bottom:16px}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -49,6 +51,7 @@ small{font-size:.95rem}
 <ol id="list"></ol>
 <button id="go" disabled>Gerar PDF</button>
 <p id="status" role="status"></p>
+<button id="save" hidden>Salvar ou compartilhar</button>
 <small>Os arquivos são processados no seu aparelho e não são enviados para nenhum servidor.</small>
 </main>
 
@@ -56,10 +59,19 @@ small{font-size:.95rem}
 <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let items = [], busy = false;
+let items = [], busy = false, result = null;
+
+function download(file) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
 
 function add(list) {
   if (busy) return;
+  reset();
   const bad = [];
   for (const f of list) {
     if (/\.(pdf|jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name) || f.type === 'application/pdf' || f.type.startsWith('image/')) items.push(f);
@@ -69,6 +81,20 @@ function add(list) {
   render();
 }
 
+function reset() {
+  result = null; $('save').hidden = true; $('status').textContent = '';
+}
+$('name').oninput = reset;
+
+$('save').onclick = async () => {
+  // no celular abre o menu do sistema (Salvar em Arquivos, WhatsApp...)
+  if (navigator.canShare?.({ files: [result] })) {
+    try { await navigator.share({ files: [result] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  download(result);
+};
+
 function render() {
   $('list').replaceChildren(...items.map((f, i) => {
     const li = document.createElement('li'), s = document.createElement('span');
@@ -77,7 +103,7 @@ function render() {
     const btn = (text, label, off, fn) => {
       const b = document.createElement('button');
       b.textContent = text; b.setAttribute('aria-label', label + ' ' + f.name);
-      b.disabled = off || busy; b.onclick = () => { fn(); render(); };
+      b.disabled = off || busy; b.onclick = () => { fn(); reset(); render(); };
       li.append(b);
     };
     btn('↑', 'Subir', i === 0, () => [items[i - 1], items[i]] = [items[i], items[i - 1]]);
@@ -111,7 +137,7 @@ async function addImage(pdf, file) {
 }
 
 $('go').onclick = async () => {
-  busy = true; render();
+  reset(); busy = true; render();
   let current = '';
   try {
     const pdf = await PDFLib.PDFDocument.create();
@@ -125,12 +151,9 @@ $('go').onclick = async () => {
     }
     current = '';
     const name = $('name').value.trim().replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '-') || 'documentos';
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([await pdf.save()], { type: 'application/pdf' }));
-    a.download = name + '.pdf';
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    $('status').textContent = `Pronto! ${a.download} foi gerado.`;
+    result = new File([await pdf.save()], name + '.pdf', { type: 'application/pdf' });
+    $('save').hidden = false;
+    $('status').textContent = `Pronto! Toque no botão verde para salvar ${result.name}.`;
   } catch (e) {
     console.error(e);
     $('status').textContent = current
